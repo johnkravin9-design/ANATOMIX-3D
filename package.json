@@ -1,0 +1,15 @@
+{
+  "name": "anatomix-3d",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": { "dev": "vite --host", "prebuild": "node fetch-model.mjs", "build": "vite build" },
+  "dependencies": {
+    "@react-three/drei": "^9.122.0",
+    "@react-three/fiber": "^8.18.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0"
+  },
+  "devDependencies": { "vite": "^6.4.1" }
+}
