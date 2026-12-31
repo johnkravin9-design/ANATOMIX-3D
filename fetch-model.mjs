@@ -1,40 +1,63 @@
-// Ensure the licensed GLB is present before Vite builds the site.
-// Netlify builds must not silently publish an app without its 3D asset.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { createWriteStream } from "node:fs";
+import { mkdir, stat, rename, rm } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
-const file = 'public/models/ecorche.meshopt.glb'
-const urls = [
-  'https://raw.githubusercontent.com/Charleeh/ecorche/main/model/ecorche.meshopt.glb',
-  'https://github.com/Charleeh/ecorche/raw/refs/heads/main/model/ecorche.meshopt.glb',
-]
-const valid = (b) => b.length > 1_000_000 && b.toString('ascii', 0, 4) === 'glTF'
+const target = resolve("public/models/ecorche.meshopt.glb");
+const sources = [
+  "https://raw.githubusercontent.com/Charleeh/ecorche/main/model/ecorche.meshopt.glb"
+];
 
-if (existsSync(file) && valid(readFileSync(file))) {
-  console.log(`3D model already present (${readFileSync(file).length} bytes).`)
-} else {
-  let lastError
-  for (const url of urls) {
+async function validGlb(path) {
+  try {
+    const s = await stat(path);
+    if (s.size < 1_000_000) return false;
+    const { open } = await import("node:fs/promises");
+    const f = await open(path, "r");
     try {
-      console.log(`Downloading 3D model from ${url}`)
-      const response = await fetch(url, { signal: AbortSignal.timeout(120_000), redirect: 'follow' })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const data = Buffer.from(await response.arrayBuffer())
-      if (!valid(data)) throw new Error(`Invalid GLB file (${data.length} bytes)`)
-      mkdirSync(dirname(file), { recursive: true })
-      writeFileSync(file, data)
-      console.log(`3D model ready (${data.length} bytes).`)
-      lastError = null
-      break
-    } catch (error) {
-      lastError = error
-      console.warn(`Model source failed: ${error.message}`)
-    }
-  }
-  if (lastError) {
-    console.error('\nANATOMIX 3D build stopped because the required model could not be downloaded.')
-    console.error('Check that the model repository is public and that Netlify can reach GitHub.')
-    console.error(lastError)
-    process.exit(1)
+      const header = Buffer.alloc(12);
+      const { bytesRead } = await f.read(header, 0, 12, 0);
+      return bytesRead === 12 &&
+        header.toString("ascii", 0, 4) === "glTF" &&
+        header.readUInt32LE(4) === 2 &&
+        header.readUInt32LE(8) <= s.size;
+    } finally { await f.close(); }
+  } catch { return false; }
+}
+
+if (await validGlb(target)) {
+  console.log(`Verified existing GLB: ${target}`);
+  process.exit(0);
+}
+
+await mkdir(dirname(target), { recursive: true });
+let lastError;
+for (const [index, url] of sources.entries()) {
+  const temp = `${target}.download`;
+  try {
+    console.log(`Downloading required anatomy model (source ${index + 1}/${sources.length})`);
+    const response = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(180_000),
+      headers: { "user-agent": "ANATOMIX-3D-build/1.0" }
+    });
+    if (!response.ok) throw new Error(`Model server returned HTTP ${response.status}`);
+    const type = response.headers.get("content-type") || "";
+    if (type.includes("text/html")) throw new Error("Model URL returned HTML instead of a GLB file");
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(temp));
+    if (!(await validGlb(temp))) throw new Error("Downloaded file failed GLB v2 header/size validation");
+    await rename(temp, target);
+    const s = await stat(target);
+    console.log(`3D model downloaded and validated (${s.size} bytes).`);
+    process.exit(0);
+  } catch (error) {
+    lastError = error;
+    await rm(temp, { force: true });
+    console.error(`Model download attempt failed: ${error.message}`);
   }
 }
+console.error("BUILD BLOCKED: the required 3D model is unavailable or invalid.");
+console.error("Do not publish a broken app. Verify the upstream model URL and license.");
+console.error(lastError);
+process.exit(1);
